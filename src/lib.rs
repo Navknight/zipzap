@@ -3,6 +3,9 @@ use crc32fast::Hasher;
 use std::io::{Cursor, Seek, SeekFrom, Write};
 use thiserror::Error;
 
+#[cfg(feature = "wasm")]
+mod wasm;
+
 #[derive(Debug, Error)]
 pub enum ZipError {
     #[error("IO error: {0}")]
@@ -272,6 +275,46 @@ fn scan_eocd_window(buf: &[u8], start_offset: usize) -> Option<Eocd> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn empty_zip() -> Vec<u8> {
+        let mut v = Vec::new();
+        v.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+        v.extend_from_slice(&[0u8; 18]);
+        v
+    }
+
+    #[test]
+    fn roundtrip_single_entry() {
+        let zip = empty_zip();
+        let result =
+            replace_or_add_stored(zip, "hello.txt", b"hello world", None, None).unwrap();
+
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&result)).unwrap();
+        assert_eq!(archive.len(), 1);
+        let mut file = archive.by_name("hello.txt").unwrap();
+        let mut buf = Vec::new();
+        std::io::Read::read_to_end(&mut file, &mut buf).unwrap();
+        assert_eq!(buf, b"hello world");
+    }
+
+    #[test]
+    fn replace_existing_entry() {
+        let zip = empty_zip();
+        let zip = replace_or_add_stored(zip, "a.txt", b"original", None, None).unwrap();
+        let zip = replace_or_add_stored(zip, "a.txt", b"replaced", None, None).unwrap();
+
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&zip)).unwrap();
+        assert_eq!(archive.len(), 1);
+        let mut file = archive.by_name("a.txt").unwrap();
+        let mut buf = Vec::new();
+        std::io::Read::read_to_end(&mut file, &mut buf).unwrap();
+        assert_eq!(buf, b"replaced");
+    }
 }
 
 fn parse_central_dir<'a>(
